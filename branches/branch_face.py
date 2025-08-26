@@ -1,22 +1,29 @@
+# branches/branch_face.py
 import torch
 import torch.nn as nn
 import timm
+from torchvision import transforms as T
 from utils.face_cropper import FaceCropper
 
 class FaceBranch(nn.Module):
     """
-    Face branch:
-    - ورودی: تصویر کامل (path یا tensor)
-    - FaceCropper → صورت را جدا می‌کند
+    Face branch (Mediapipe-based crop):
+    - ورودی: مسیر تصویر کامل (str)
+    - FaceCropper → PIL.Image (RGB, img_size x img_size)
     - Backbone: ResNet50 (pretrained)
-    - خروجی: face features + face-quality score
+    - خروجی: features + face-quality score
     """
     def __init__(self, backbone: str = "resnet50", dropout: float = 0.2, image_size: int = 224):
         super().__init__()
-        # Face detector
-        self.cropper = FaceCropper(image_size=image_size)
+        self.image_size = image_size
+        self.cropper = FaceCropper(img_size=image_size)
 
-        # Backbone
+        self.tf = T.Compose([
+            T.ToTensor(),
+            T.Normalize(mean=[0.485, 0.456, 0.406],
+                        std=[0.229, 0.224, 0.225]),
+        ])
+
         self.backbone = timm.create_model(
             backbone,
             pretrained=True,
@@ -25,26 +32,20 @@ class FaceBranch(nn.Module):
         )
         feat_dim = self.backbone.num_features
 
-        # Prediction head
         self.fc = nn.Sequential(
             nn.Dropout(dropout),
             nn.Linear(feat_dim, 128),
             nn.ReLU(inplace=True),
             nn.Dropout(dropout),
-            nn.Linear(128, 1)   # face-quality score
+            nn.Linear(128, 1)
         )
 
     def forward(self, img_path: str):
-        """
-        img_path: مسیر تصویر ورودی
-        return: dict{"features", "score"}
-        """
-        face_tensor = self.cropper(img_path)   # [1,3,H,W] یا None
-        if face_tensor is None:
+        pil_face = self.cropper(img_path)
+        if pil_face is None:
             return {"features": None, "score": None}
 
-        face_tensor = face_tensor.to(next(self.parameters()).device)
-        f = self.backbone(face_tensor)   # [1, feat_dim]
-        score = self.fc(f)               # [1, 1]
-
+        x = self.tf(pil_face).unsqueeze(0).to(next(self.parameters()).device)  # [1,3,H,W]
+        f = self.backbone(x)   # [1, feat_dim]
+        score = self.fc(f)     # [1, 1]
         return {"features": f, "score": score}
